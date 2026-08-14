@@ -1,5 +1,3 @@
-import { promises as fs } from "fs";
-import path from "path";
 import { addDays, availableSlots, todayKey, type OccupiedSlot } from "./datetime";
 import { servicesById } from "./services";
 import { site } from "./site";
@@ -30,44 +28,6 @@ export type BookingInput = {
   notes?: string;
 };
 
-const dataPath = path.join(process.cwd(), "data", "bookings.json");
-
-declare global {
-  var __farazBookings: Booking[] | undefined;
-}
-
-async function readStore(): Promise<Booking[]> {
-  if (globalThis.__farazBookings) return globalThis.__farazBookings;
-  try {
-    const raw = await fs.readFile(dataPath, "utf8");
-    const parsed = JSON.parse(raw) as Booking[];
-    globalThis.__farazBookings = parsed;
-    return parsed;
-  } catch {
-    globalThis.__farazBookings = [];
-    return [];
-  }
-}
-
-async function writeStore(bookings: Booking[]) {
-  globalThis.__farazBookings = bookings;
-  try {
-    await fs.mkdir(path.dirname(dataPath), { recursive: true });
-    await fs.writeFile(dataPath, JSON.stringify(bookings, null, 2));
-  } catch {
-    // File writes may be unavailable on some hosts; memory still holds the booking.
-  }
-}
-
-function confirmationCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "";
-  for (let i = 0; i < 6; i++) {
-    code += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return `FM-${code}`;
-}
-
 export function summarizeServices(serviceIds: string[]) {
   const selected = serviceIds.map((id) => servicesById[id]).filter(Boolean);
   if (selected.length === 0) {
@@ -81,8 +41,16 @@ export function summarizeServices(serviceIds: string[]) {
   };
 }
 
-export async function getOccupied(date: string): Promise<OccupiedSlot[]> {
-  const bookings = await readStore();
+function confirmationCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `FM-${code}`;
+}
+
+export function occupiedFrom(bookings: Booking[], date: string): OccupiedSlot[] {
   return bookings
     .filter((booking) => booking.date === date)
     .map((booking) => ({
@@ -91,17 +59,19 @@ export async function getOccupied(date: string): Promise<OccupiedSlot[]> {
     }));
 }
 
-export async function getAvailability(date: string, durationMin: number) {
-  const occupied = await getOccupied(date);
-  return availableSlots(date, durationMin, occupied);
+export function slotsFor(
+  date: string,
+  serviceIds: string[],
+  bookings: Booking[],
+) {
+  const { durationMin } = summarizeServices(serviceIds);
+  return availableSlots(date, durationMin, occupiedFrom(bookings, date));
 }
 
-export async function getBooking(id: string) {
-  const bookings = await readStore();
-  return bookings.find((booking) => booking.id === id) ?? null;
-}
-
-export async function createBooking(input: BookingInput): Promise<Booking> {
+export function createBookingRecord(
+  input: BookingInput,
+  existing: Booking[],
+): Booking {
   const name = input.name.trim();
   const email = input.email.trim().toLowerCase();
   const phone = input.phone.trim();
@@ -133,12 +103,16 @@ export async function createBooking(input: BookingInput): Promise<Booking> {
     input.serviceIds,
   );
 
-  const slots = await getAvailability(input.date, durationMin);
+  const slots = availableSlots(
+    input.date,
+    durationMin,
+    occupiedFrom(existing, input.date),
+  );
   if (!slots.includes(input.time)) {
     throw new Error("That time is no longer available. Please choose another.");
   }
 
-  const booking: Booking = {
+  return {
     id: crypto.randomUUID(),
     confirmation: confirmationCode(),
     serviceIds: selected.map((service) => service.id),
@@ -153,9 +127,4 @@ export async function createBooking(input: BookingInput): Promise<Booking> {
     notes,
     createdAt: new Date().toISOString(),
   };
-
-  const bookings = await readStore();
-  bookings.push(booking);
-  await writeStore(bookings);
-  return booking;
 }

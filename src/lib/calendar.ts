@@ -1,5 +1,5 @@
 import { formatTime, parseTime } from "./datetime";
-import type { Booking } from "./bookings";
+import type { Booking } from "./booking-logic";
 import { site } from "./site";
 
 function compact(date: string, time: string) {

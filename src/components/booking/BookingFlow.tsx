@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
-import type { Booking } from "@/lib/bookings";
+import { Suspense, useMemo, useState } from "react";
+import { clientAvailability, clientCreateBooking } from "@/lib/client-bookings";
+import type { Booking } from "@/lib/booking-logic";
 import {
   googleCalendarUrl,
   icsDownloadName,
@@ -45,13 +46,6 @@ function BookingFlowInner() {
   );
   const [date, setDate] = useState<string | null>(null);
   const [time, setTime] = useState<string | null>(null);
-  const requestKey = date && selected.length ? `${date}|${selected.join(",")}` : "";
-  const [slotResponse, setSlotResponse] = useState<{ key: string; slots: string[] }>({
-    key: "",
-    slots: [],
-  });
-  const slots = slotResponse.key === requestKey ? slotResponse.slots : [];
-  const loadingSlots = Boolean(requestKey) && slotResponse.key !== requestKey;
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -76,30 +70,14 @@ function BookingFlowInner() {
     };
   }, [selected]);
 
-  useEffect(() => {
-    if (!requestKey || !date) return;
-    const params = new URLSearchParams({
-      date,
-      services: selected.join(","),
-    });
-    const key = requestKey;
-    let cancelled = false;
-    fetch(`/api/availability?${params.toString()}`)
-      .then(async (response) => {
-        const data = (await response.json()) as { slots?: string[]; error?: string };
-        if (!response.ok) throw new Error(data.error ?? "Unable to load times.");
-        if (!cancelled) setSlotResponse({ key, slots: data.slots ?? [] });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setSlotResponse({ key, slots: [] });
-          setError(err instanceof Error ? err.message : "Unable to load times.");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestKey, date, selected]);
+  const slots = useMemo(() => {
+    if (!date || selected.length === 0) return [];
+    try {
+      return clientAvailability(date, selected);
+    } catch {
+      return [];
+    }
+  }, [date, selected]);
 
   function toggleService(id: string) {
     setSelected((current) =>
@@ -130,24 +108,16 @@ function BookingFlowInner() {
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch("/api/bookings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          serviceIds: selected,
-          date,
-          time,
-          name,
-          email,
-          phone,
-          notes,
-        }),
+      const created = clientCreateBooking({
+        serviceIds: selected,
+        date,
+        time,
+        name,
+        email,
+        phone,
+        notes,
       });
-      const data = (await response.json()) as { booking?: Booking; error?: string };
-      if (!response.ok || !data.booking) {
-        throw new Error(data.error ?? "Unable to complete the reservation.");
-      }
-      setBooking(data.booking);
+      setBooking(created);
       setStep(3);
       router.replace("/book");
     } catch (err: unknown) {
@@ -270,8 +240,6 @@ function BookingFlowInner() {
                 <p className="col-span-full text-sm text-muted">
                   Select a date to see the book.
                 </p>
-              ) : loadingSlots ? (
-                <p className="col-span-full text-sm text-muted">Opening the book…</p>
               ) : slots.length === 0 ? (
                 <p className="col-span-full text-sm text-muted">
                   No remaining sittings on this day. Please choose another date.
@@ -426,9 +394,13 @@ function BookingFlowInner() {
               >
                 Outlook
               </a>
-              <a className="btn-gold" href={`/api/bookings/${booking.id}/ics`}>
+              <button
+                type="button"
+                className="btn-gold"
+                onClick={() => downloadIcs(booking)}
+              >
                 Download file
-              </a>
+              </button>
             </div>
           </div>
           <aside className="border border-gold/20 p-8">
